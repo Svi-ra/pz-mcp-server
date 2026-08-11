@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "pz": {
+      "command": "node",
+      "args": ["/absolute/path/to/pz-mcp-server/dist/index.js"],
+      "env": {
+        "PZ_JAVADOC_DIR": "/absolute/path/to/pz-javadocs-pages",
+        "PZ_GAME_DIR": "C:/Program Files (x86)/Steam/steamapps/common/ProjectZomboid"
+      }
+    }
+  }
+}

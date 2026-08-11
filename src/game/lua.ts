@@ -1,0 +1,80 @@
+import path from "node:path";
+import { cachedList, readTextFile } from "./files.js";
+
+export interface EventInfo {
+  name: string;
+  /** where it is registered/handled, "file:line" */
+  sites: string[];
+}
+
+export function luaRoot(gameDir: string): string {
+  return path.join(gameDir, "media", "lua");
+}
+
+export function luaFiles(gameDir: string): string[] {
+  return cachedList(luaRoot(gameDir), [".lua"]);
+}
+
+let eventCache: { key: string; events: EventInfo[]; at: number } | null = null;
+
+/**
+ * Collects vanilla event names from the Lua tree:
+ *  - `LuaEventManager.AddEvent("OnFoo")` — the canonical declaration
+ *  - `Events.OnFoo.Add(...)` — usage, kept as evidence when no declaration exists
+ */
+export function collectEvents(gameDir: string): EventInfo[] {
+  if (eventCache && eventCache.key === gameDir && Date.now() - eventCache.at < 5 * 60_000) {
+    return eventCache.events;
+  }
+  const byName = new Map<string, Set<string>>();
+  const add = (name: string, site: string) => {
+    const s = byName.get(name) ?? new Set<string>();
+    if (s.size < 8) s.add(site);
+    byName.set(name, s);
+  };
+
+  for (const file of luaFiles(gameDir)) {
+    let text: string;
+    try {
+      text = readTextFile(file);
+    } catch {
+      continue;
+    }
+    if (!text.includes("Events") && !text.includes("AddEvent")) continue;
+    const rel = path.relative(gameDir, file).replace(/\\/g, "/");
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      for (const m of lines[i].matchAll(/LuaEventManager\.AddEvent\(\s*["']([\w]+)["']/g)) {
+        add(m[1], `${rel}:${i + 1}`);
+      }
+      for (const m of lines[i].matchAll(/\bEvents\.(\w+)\s*\.\s*(?:Add|Remove|Trigger)\b/g)) {
+        add(m[1], `${rel}:${i + 1}`);
+      }
+    }
+  }
+  const events = [...byName.entries()]
+    .map(([name, sites]) => ({ name, sites: [...sites] }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  eventCache = { key: gameDir, events, at: Date.now() };
+  return events;
+}
+
+/** Global Lua functions defined in the vanilla tree (`function foo(` at top level). */
+export function collectGlobalFunctions(gameDir: string): { name: string; site: string }[] {
+  const out: { name: string; site: string }[] = [];
+  for (const file of luaFiles(gameDir)) {
+    let text: string;
+    try {
+      text = readTextFile(file);
+    } catch {
+      continue;
+    }
+    const rel = path.relative(gameDir, file).replace(/\\/g, "/");
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const m = /^function\s+([A-Za-z_][\w]*)\s*\(/.exec(lines[i]);
+      if (m) out.push({ name: m[1], site: `${rel}:${i + 1}` });
+    }
+  }
+  return out;
+}
