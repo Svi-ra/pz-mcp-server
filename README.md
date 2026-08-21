@@ -6,7 +6,10 @@ modders constantly need:
 1. **The Java API** the game exposes to Lua — searchable, from the
    [unofficial PZ Javadocs](https://codeberg.org/albion/PZ-JavaDocs) (Build 42).
 2. **The vanilla game files** — the game's own Lua, its events, and its item/recipe scripts.
-3. **Mod project tooling** — scaffold, validate, and lint a mod against the real API.
+3. **The script/mapping reference** — every script block parameter, tile property, distribution,
+   translation and XML format, from
+   [PZ-API-Docs](https://github.com/PZ-Wiki-Modding/PZ-API-Docs).
+4. **Mod project tooling** — scaffold, validate, and lint a mod against the real API.
 
 Everything runs locally; nothing is fetched at runtime.
 
@@ -17,19 +20,22 @@ Requires Node 18+.
 ```bash
 git clone https://github.com/Svi-ra/pz-mcp-server.git
 git clone --branch pages https://codeberg.org/albion/PZ-JavaDocs.git pz-javadocs-pages
+git clone https://github.com/PZ-Wiki-Modding/PZ-API-Docs.git
 cd pz-mcp-server && npm install && npm run build
 ```
 
-Clone the Javadoc *next to* the server, so the layout is:
+Clone both sources *next to* the server, so the layout is:
 
 ```
 somewhere/
   pz-mcp-server/
   pz-javadocs-pages/      <- the `pages` branch, ~10k html files
+  PZ-API-Docs/            <- the script/mapping reference (rst sources)
 ```
 
-That is where the server looks by default; otherwise set `PZ_JAVADOC_DIR`. Refresh the docs
-later with `git pull` inside that checkout.
+That is where the server looks by default; otherwise set `PZ_JAVADOC_DIR` / `PZ_API_DOCS_DIR`.
+Refresh either one later with `git pull` inside that checkout. The Javadoc is required; the
+PZ-API-Docs checkout is optional — only its four tools need it.
 
 ### Register with Claude Code
 
@@ -46,6 +52,7 @@ fill in the paths.
 | --- | --- | --- |
 | `PZ_JAVADOC_DIR` | `../pz-javadocs-pages`, then `./javadocs` | Javadoc `pages` checkout |
 | `PZ_GAME_DIR` | common Steam locations | Game install (the folder holding `media/`) |
+| `PZ_API_DOCS_DIR` | `../PZ-API-Docs`, then `./pz-api-docs` | PZ-API-Docs checkout (repo root or its `docs/source`) |
 | `PZ_MODS_DIR` | `%USERPROFILE%/Zomboid/mods` | Where mods live and get scaffolded |
 | `PZ_CACHE_DIR` | `./.cache` | Derived class-hierarchy index |
 
@@ -73,6 +80,15 @@ until `PZ_GAME_DIR` points at an install; every other tool works without the gam
 | `pz_list_events` | Event names the game fires, with the files that declare or handle them |
 | `pz_search_script` | Item/recipe/vehicle definitions from `media/scripts`, returned as whole blocks |
 
+### Script & mapping reference (needs `PZ_API_DOCS_DIR`)
+
+| Tool | What it does |
+| --- | --- |
+| `pz_list_api_docs` | The 134 documented pages, by section (`scripts`, `mapping`, `java`, `translations`, `xml`) |
+| `pz_get_api_doc` | Read a page — a script block (`item`, `craftRecipe`, `component Durability`), `tile_properties`, `rooms`, a translation or XML format. `entry` for one parameter, `doc_section` for one part |
+| `pz_search_api_docs` | Regex search over the whole reference |
+| `pz_find_script_param` | A parameter or property by name across every block: type, default, min/max, allowed values |
+
 ### Mod projects
 
 | Tool | What it does |
@@ -90,6 +106,9 @@ until `PZ_GAME_DIR` points at an install; every other tool works without the gam
   API, not in the mod, not in vanilla Lua — so dynamically built names can still produce
   false positives. It caught `getBodyDammage()`, `getCellz()` and a made-up event in testing
   while staying silent on correct code.
+- The PZ-API-Docs tools read the repository's `.rst` sources directly, so a plain `git clone`
+  is enough — no Sphinx build. That reference is community-maintained: a parameter it does not
+  list may still be valid, so cross-check with `pz_search_script` before concluding.
 - The class hierarchy is parsed once from `overview-tree.html` and cached in `.cache/`.
 
 ## Tests
@@ -103,8 +122,10 @@ node test/gamefiles.mjs                # game-file tools (set PZ_GAME_DIR first)
 
 ## Credits
 
-The API data comes from [albion's unofficial PZ Javadocs](https://codeberg.org/albion/PZ-JavaDocs).
-This project only reads that checkout — it does not redistribute it.
+The API data comes from [albion's unofficial PZ Javadocs](https://codeberg.org/albion/PZ-JavaDocs),
+and the script/mapping reference from
+[PZ-API-Docs](https://github.com/PZ-Wiki-Modding/PZ-API-Docs) by the PZ Wiki Modding group.
+This project only reads those checkouts — it does not redistribute them.
 
 Project Zomboid is a trademark of The Indie Stone. This is an unofficial, fan-made tool.
 

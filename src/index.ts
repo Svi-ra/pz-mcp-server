@@ -5,13 +5,31 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { loadConfig, requireGameDir } from "./config.js";
+import { loadConfig, requireApiDocsDir, requireGameDir, requireSourceDir } from "./config.js";
 import { JavadocIndex } from "./javadoc/index.js";
 import { loadClassPage, type MemberDoc } from "./javadoc/classpage.js";
 import { loadHierarchy, allSubtypes, ancestry, implementors } from "./javadoc/hierarchy.js";
 import { cachedList, globToRegExp, readTextFile, searchFiles } from "./game/files.js";
 import { allScriptBlocks } from "./game/scripts.js";
 import { collectEvents, luaRoot } from "./game/lua.js";
+import {
+  javaFiles,
+  resolveClassFile,
+  findClasses,
+  findMembers,
+  readClassSource,
+} from "./game/java.js";
+import {
+  docsRoot,
+  listPages,
+  resolvePage,
+  parseEntries,
+  renderEntry,
+  renderRst,
+  extractSection,
+  outline,
+  pageId,
+} from "./apidocs/index.js";
 import { scaffoldMod } from "./mod/scaffold.js";
 import { validateMod } from "./mod/validate.js";
 import { lintLua } from "./mod/lint.js";
@@ -104,7 +122,11 @@ const server = new McpServer(
       "cover the decompiled Java API (Build 42 Javadoc) that Lua mods call into. " +
       "`pz_search_lua`, `pz_read_lua`, `pz_list_events` and `pz_search_script` read the vanilla " +
       "game files. `pz_scaffold_mod`, `pz_validate_mod` and `pz_lint_lua` work on a mod project. " +
-      "When writing mod Lua, verify method names with pz_get_class before using them.",
+      "`pz_get_api_doc`, `pz_search_api_docs`, `pz_list_api_docs` and `pz_find_script_param` read " +
+      "the PZ-API-Docs reference — script block parameters, tile properties, distributions, " +
+      "translation and XML formats — which the Javadoc does not cover. " +
+      "When writing mod Lua, verify method names with pz_get_class before using them; " +
+      "when writing a script block, check its parameters with pz_get_api_doc.",
   }
 );
 
@@ -559,6 +581,372 @@ server.registerTool(
 );
 
 server.registerTool(
+  "pz_search_java",
+  {
+    title: "Search decompiled game source",
+    description:
+      "Regex search the decompiled Java source (bodies, not just signatures). Use it to see what a method actually does, who reads a tile property, or how vanilla implements something. Requires the decompiled source.",
+    inputSchema: {
+      pattern: z.string().describe("JavaScript regex, e.g. 'getModData\\\\(' or '\"IsMoveAble\"'"),
+      package_prefix: z
+        .string()
+        .optional()
+        .describe("Limit to a package, e.g. 'zombie.iso' or 'zombie.characters'"),
+      context_lines: z.number().int().min(0).max(20).default(0),
+      limit: z.number().int().min(1).max(200).default(40),
+    },
+  },
+  async ({ pattern, package_prefix, context_lines, limit }) => {
+    let sourceDir: string;
+    try {
+      sourceDir = requireSourceDir(cfg);
+    } catch (e) {
+      return fail(String((e as Error).message));
+    }
+    let re: RegExp;
+    try {
+      re = new RegExp(pattern, "g");
+    } catch (e) {
+      return fail(`Bad regex: ${String((e as Error).message)}`);
+    }
+
+    let files = javaFiles(sourceDir);
+    if (package_prefix) {
+      const prefix = path.join(sourceDir, ...package_prefix.split("."));
+      files = files.filter((f) => f.startsWith(prefix));
+    }
+
+    const hits = searchFiles(files, re, {
+      maxResults: limit,
+      contextLines: context_lines,
+      relativeTo: sourceDir,
+    });
+    if (!hits.length) return text(`No match for /${pattern}/ in ${files.length} Java file(s).`);
+
+    const out = [`${hits.length} hit(s) in ${files.length} Java file(s):`, ""];
+    for (const h of hits) {
+      out.push(`${h.file}:${h.line}`);
+      out.push("```java");
+      out.push(h.context ?? h.text);
+      out.push("```");
+    }
+    return text(out.join("\n"));
+  }
+);
+
+server.registerTool(
+  "pz_read_java",
+  {
+    title: "Read decompiled class source",
+    description:
+      "Read the decompiled source of a class by name ('HaloTextHelper' or 'zombie.characters.HaloTextHelper'), optionally a line range. The Javadoc gives signatures; this gives the bodies.",
+    inputSchema: {
+      class_name: z.string().describe("Simple or fully-qualified class name"),
+      start_line: z.number().int().min(1).optional(),
+      end_line: z.number().int().min(1).optional(),
+    },
+  },
+  async ({ class_name, start_line, end_line }) => {
+    let sourceDir: string;
+    try {
+      sourceDir = requireSourceDir(cfg);
+    } catch (e) {
+      return fail(String((e as Error).message));
+    }
+    const file = resolveClassFile(sourceDir, class_name);
+    if (!file) {
+      const guesses = findClasses(sourceDir, class_name.split(".").pop()!, 8);
+      return fail(
+        `No source for "${class_name}".` +
+          (guesses.length ? ` Did you mean: ${guesses.join(", ")}?` : "")
+      );
+    }
+    const rel = path.relative(sourceDir, file).replace(/\\/g, "/");
+    const { text: body, total, from, to } = readClassSource(file, start_line, end_line);
+    return text(`${rel} (lines ${from}-${to} of ${total})\n\`\`\`java\n${body}\n\`\`\``);
+  }
+);
+
+server.registerTool(
+  "pz_find_overloads",
+  {
+    title: "Find every overload of a method",
+    description:
+      "List every declaration of a method name in the decompiled source, with its full parameter list. Use this before calling a Java method from Lua: the Javadoc summary and the lint both check names, not argument lists, so a wrong overload passes every static check and only fails at runtime.",
+    inputSchema: {
+      name: z.string().describe("Method name, e.g. 'addText'"),
+      class_name: z.string().optional().describe("Restrict to one class"),
+      limit: z.number().int().min(1).max(200).default(40),
+    },
+  },
+  async ({ name, class_name, limit }) => {
+    let sourceDir: string;
+    try {
+      sourceDir = requireSourceDir(cfg);
+    } catch (e) {
+      return fail(String((e as Error).message));
+    }
+    const hits = findMembers(sourceDir, name, { className: class_name, limit });
+    if (!hits.length) {
+      return text(
+        `No declaration of "${name}"${class_name ? ` in ${class_name}` : ""} found in the decompiled source.`
+      );
+    }
+    const out = [`${hits.length} declaration(s) of "${name}":`, ""];
+    for (const h of hits) {
+      out.push(`- ${h.className}:${h.line}`);
+      out.push(`    ${h.signature}`);
+    }
+    return text(out.join("\n"));
+  }
+);
+
+/* ------------------------------------------------------------- PZ-API-Docs */
+
+/** Resolves the docs root, or returns the tool error to send back. */
+function apiDocsRootOrFail(): { root: string } | { error: ReturnType<typeof fail> } {
+  try {
+    return { root: docsRoot(requireApiDocsDir(cfg)) };
+  } catch (e) {
+    return { error: fail(String((e as Error).message)) };
+  }
+}
+
+const SECTIONS = "scripts, mapping, java, translations, xml";
+
+server.registerTool(
+  "pz_list_api_docs",
+  {
+    title: "List PZ-API-Docs pages",
+    description:
+      `List the documentation pages in the PZ-API-Docs checkout (sections: ${SECTIONS}). ` +
+      "These cover what the Javadoc does not: script block parameters, tile properties, " +
+      "distributions, translation files and XML formats.",
+    inputSchema: {
+      section: z.string().optional().describe(`One of: ${SECTIONS}`),
+      query: z.string().optional().describe("Substring filter on the page name or title"),
+    },
+  },
+  async ({ section, query }) => {
+    const r = apiDocsRootOrFail();
+    if ("error" in r) return r.error;
+
+    let pages = listPages(r.root);
+    if (section) pages = pages.filter((p) => p.section.toLowerCase() === section.toLowerCase());
+    if (query) {
+      const q = query.toLowerCase();
+      pages = pages.filter(
+        (p) => p.slug.toLowerCase().includes(q) || p.title.toLowerCase().includes(q)
+      );
+    }
+    if (!pages.length) return text("No matching documentation page.");
+
+    const out: string[] = [];
+    let current = " ";
+    for (const p of pages) {
+      if (p.section !== current) {
+        current = p.section;
+        out.push("", `## ${current || "(top level)"}`);
+      }
+      out.push(`- ${pageId(p)}${p.title && p.title !== p.slug ? ` — ${p.title}` : ""}`);
+    }
+    return text(out.join("\n").trim());
+  }
+);
+
+server.registerTool(
+  "pz_get_api_doc",
+  {
+    title: "Read a PZ-API-Docs page",
+    description:
+      "Read a documentation page: a script block (`item`, `craftRecipe`, `component Durability`), " +
+      "a mapping reference (`tile_properties`, `rooms`), a translation or XML format. " +
+      "Pass `entry` for one parameter/property, or `doc_section` for one part of the page — " +
+      "the big pages are far too long to return whole.",
+    inputSchema: {
+      page: z.string().describe("Page name, e.g. 'item', 'scripts/vehicle', 'tile_properties'"),
+      entry: z
+        .string()
+        .optional()
+        .describe("A single parameter or property on that page, e.g. 'Capacity'"),
+      doc_section: z
+        .string()
+        .optional()
+        .describe("A section heading on the page, e.g. 'Hierarchy' or 'Parameters'"),
+      max_lines: z.number().int().min(20).max(3000).default(400),
+    },
+  },
+  async ({ page, entry, doc_section, max_lines }) => {
+    const r = apiDocsRootOrFail();
+    if ("error" in r) return r.error;
+
+    const found = resolvePage(r.root, page);
+    if (!found) {
+      const guesses = listPages(r.root)
+        .filter((p) => p.slug.toLowerCase().includes(page.toLowerCase().split(/[\s_-]/)[0]))
+        .slice(0, 8)
+        .map(pageId);
+      return fail(
+        `No documentation page called "${page}".` +
+          (guesses.length
+            ? ` Did you mean: ${guesses.join(", ")}?`
+            : " Use pz_list_api_docs to see what exists.")
+      );
+    }
+
+    if (entry) {
+      const entries = parseEntries(found.file);
+      const want = entry.toLowerCase();
+      const exact = entries.filter((e) => e.name.toLowerCase() === want);
+      const hits = exact.length ? exact : entries.filter((e) => e.name.toLowerCase().includes(want));
+      if (!hits.length) {
+        return fail(
+          `"${entry}" is not documented on ${pageId(found)} (${entries.length} entries). ` +
+            "Use pz_find_script_param to search every page for it."
+        );
+      }
+      return text(hits.slice(0, 20).map((e) => renderEntry(found, e)).join("\n\n"));
+    }
+
+    const raw = readTextFile(found.file);
+    let body = raw;
+    if (doc_section) {
+      const part = extractSection(raw, doc_section);
+      if (!part) {
+        const heads = outline(raw, 1).map((h) => h.title);
+        return fail(
+          `${pageId(found)} has no section "${doc_section}".` +
+            (heads.length ? ` Sections: ${heads.slice(0, 20).join(", ")}` : "")
+        );
+      }
+      body = part;
+    }
+
+    const rendered = renderRst(body);
+    const lines = rendered.split("\n");
+    if (lines.length <= max_lines) {
+      return text(`${pageId(found)} (${found.file})\n\n${rendered}`);
+    }
+
+    // Too long: give the shape of the page instead of a truncated dump.
+    const entries = parseEntries(found.file);
+    const entryNames = new Set(entries.map((e) => e.name));
+    // On reference pages every heading *is* an entry; listing both twice helps nobody.
+    const heads = outline(raw, 1)
+      .map((h) => h.title)
+      .filter((h) => !entryNames.has(h))
+      .slice(0, 40);
+    const head = [
+      `${pageId(found)} (${found.file})`,
+      `Too long to return whole (${lines.length} lines). Showing the first ${max_lines}, then an index.`,
+      "",
+      lines.slice(0, max_lines).join("\n"),
+      "",
+      "---",
+      heads.length ? `Sections: ${heads.join(", ")}` : "",
+      entries.length
+        ? `Entries (${entries.length}): ${entries.slice(0, 200).map((e) => e.name).join(", ")}` +
+          (entries.length > 200 ? ", ..." : "")
+        : "",
+      "",
+      "Pass `entry` for one of those, or `doc_section` for one section.",
+    ];
+    return text(head.filter(Boolean).join("\n"));
+  }
+);
+
+server.registerTool(
+  "pz_search_api_docs",
+  {
+    title: "Search PZ-API-Docs",
+    description:
+      "Regex search the PZ-API-Docs text. Use it for questions the Javadoc cannot answer: " +
+      "which script parameter controls X, what a tile property is called, which distribution " +
+      "a room uses.",
+    inputSchema: {
+      pattern: z.string().describe("JavaScript regex, e.g. 'WeightReduction' or 'fluid.*container'"),
+      section: z.string().optional().describe(`Limit to a section: ${SECTIONS}`),
+      context_lines: z.number().int().min(0).max(20).default(2),
+      limit: z.number().int().min(1).max(200).default(40),
+    },
+  },
+  async ({ pattern, section, context_lines, limit }) => {
+    const r = apiDocsRootOrFail();
+    if ("error" in r) return r.error;
+
+    let re: RegExp;
+    try {
+      re = new RegExp(pattern, "gi");
+    } catch (e) {
+      return fail(`Bad regex: ${String((e as Error).message)}`);
+    }
+
+    let pages = listPages(r.root);
+    if (section) pages = pages.filter((p) => p.section.toLowerCase() === section.toLowerCase());
+    const hits = searchFiles(
+      pages.map((p) => p.file),
+      re,
+      { maxResults: limit, contextLines: context_lines, relativeTo: r.root }
+    );
+    if (!hits.length) return text(`No match for /${pattern}/ in ${pages.length} doc page(s).`);
+
+    const out = [`${hits.length} hit(s) in the PZ-API-Docs:`, ""];
+    for (const h of hits) {
+      out.push(`${h.file}:${h.line}`);
+      out.push(renderRst(h.context ?? h.text));
+      out.push("");
+    }
+    return text(out.join("\n").trim());
+  }
+);
+
+server.registerTool(
+  "pz_find_script_param",
+  {
+    title: "Find a script parameter",
+    description:
+      "Find a script parameter (or tile/room property) by name across every documented block, " +
+      "with its type, default, limits and allowed values. Answers 'which block takes " +
+      "WeightReduction, and what may it be set to?'.",
+    inputSchema: {
+      name: z.string().describe("Parameter name, e.g. 'Capacity' or 'ItemType'"),
+      section: z.string().optional().describe(`Limit to a section: ${SECTIONS}`),
+      limit: z.number().int().min(1).max(100).default(25),
+    },
+  },
+  async ({ name, section, limit }) => {
+    const r = apiDocsRootOrFail();
+    if ("error" in r) return r.error;
+
+    let pages = listPages(r.root);
+    if (section) pages = pages.filter((p) => p.section.toLowerCase() === section.toLowerCase());
+
+    const want = name.toLowerCase();
+    const exact: string[] = [];
+    const partial: string[] = [];
+    for (const p of pages) {
+      for (const e of parseEntries(p.file)) {
+        const n = e.name.toLowerCase();
+        if (n === want) exact.push(renderEntry(p, e));
+        else if (partial.length < limit && n.includes(want)) partial.push(renderEntry(p, e));
+      }
+    }
+    const hits = exact.length ? exact : partial;
+    if (!hits.length) {
+      return text(
+        `No documented parameter matching "${name}". ` +
+          "It may still be valid — the docs are community-maintained; try pz_search_script " +
+          "for real uses in the vanilla scripts."
+      );
+    }
+    const shown = hits.slice(0, limit);
+    const out = [`${hits.length} match(es) for "${name}":`, "", shown.join("\n\n")];
+    if (hits.length > shown.length) out.push("", `... ${hits.length - shown.length} more`);
+    return text(out.join("\n"));
+  }
+);
+
+server.registerTool(
   "pz_status",
   {
     title: "Server status",
@@ -569,6 +957,16 @@ server.registerTool(
     const lines = [
       `Javadoc:   ${cfg.javadocDir} (${javadoc.types.length} classes, ${javadoc.members.length} members, ${javadoc.packages.length} packages)`,
       `Game:      ${cfg.gameDir ?? "not found — set PZ_GAME_DIR to enable the Lua/script tools"}`,
+      `Source:    ${
+        cfg.sourceDir
+          ? `${cfg.sourceDir} (${javaFiles(cfg.sourceDir).length} .java files)`
+          : "not found — set PZ_SOURCE_DIR to enable pz_search_java / pz_read_java / pz_find_overloads"
+      }`,
+      `API docs:  ${
+        cfg.apiDocsDir
+          ? `${cfg.apiDocsDir} (${listPages(docsRoot(cfg.apiDocsDir)).length} pages)`
+          : "not found — set PZ_API_DOCS_DIR to enable the PZ-API-Docs tools"
+      }`,
       `Mods:      ${cfg.modsDir}${fs.existsSync(cfg.modsDir) ? "" : " (missing)"}`,
       `Cache:     ${cfg.cacheDir}`,
     ];

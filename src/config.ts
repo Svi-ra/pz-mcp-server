@@ -11,6 +11,10 @@ export interface Config {
   javadocDir: string;
   /** Project Zomboid install directory (the one containing `media/`), or null. */
   gameDir: string | null;
+  /** Decompiled game source root (the folder containing `zombie/`), or null. */
+  sourceDir: string | null;
+  /** PZ-API-Docs checkout — the folder holding `docs/source`, or null. */
+  apiDocsDir: string | null;
   /** Folder holding local mods, normally %USERPROFILE%\Zomboid\mods. */
   modsDir: string;
   /** Where derived indexes are cached. */
@@ -51,6 +55,43 @@ function detectGameDir(): string | null {
   return firstExisting(candidates, "media");
 }
 
+/**
+ * Decompiled source root — the folder holding the `zombie/` package tree.
+ * Optional: every source-backed tool degrades to a clear error without it.
+ */
+function detectSourceDir(): string | null {
+  const env = process.env.PZ_SOURCE_DIR;
+  const candidates = [
+    env ?? "",
+    "D:\\ZomboidDecompiler\\ZomboidDecompiler\\bin\\output\\source",
+    path.join(packageRoot, "decompiled"),
+    path.resolve(packageRoot, "..", "ZomboidDecompiler", "bin", "output", "source"),
+  ];
+  return firstExisting(candidates, "zombie");
+}
+
+/**
+ * PZ-API-Docs checkout (https://github.com/PZ-Wiki-Modding/PZ-API-Docs).
+ *
+ * Optional, like the decompiled source: the doc tools report a clear error
+ * without it. The env var may point at the repo root or at `docs/source`.
+ */
+function detectApiDocsDir(): string | null {
+  const env = process.env.PZ_API_DOCS_DIR;
+  if (env) {
+    const root = path.resolve(env);
+    if (fs.existsSync(path.join(root, "docs", "source", "index.rst"))) return root;
+    if (fs.existsSync(path.join(root, "index.rst"))) return root;
+    return null;
+  }
+  const candidates = [
+    path.join(packageRoot, "pz-api-docs"),
+    path.resolve(packageRoot, "..", "PZ-API-Docs"),
+    path.resolve(packageRoot, "..", "pz-api-docs"),
+  ];
+  return firstExisting(candidates, path.join("docs", "source", "index.rst"));
+}
+
 function detectJavadocDir(): string {
   const env = process.env.PZ_JAVADOC_DIR;
   const candidates = [
@@ -77,9 +118,33 @@ export function loadConfig(): Config {
   return {
     javadocDir: detectJavadocDir(),
     gameDir: detectGameDir(),
+    sourceDir: detectSourceDir(),
+    apiDocsDir: detectApiDocsDir(),
     modsDir,
     cacheDir,
   };
+}
+
+export function requireSourceDir(cfg: Config): string {
+  if (!cfg.sourceDir) {
+    throw new Error(
+      "This tool needs the decompiled game source, which was not found. " +
+        "Set PZ_SOURCE_DIR to the folder containing the `zombie/` package tree " +
+        "(e.g. D:\\ZomboidDecompiler\\ZomboidDecompiler\\bin\\output\\source)."
+    );
+  }
+  return cfg.sourceDir;
+}
+
+export function requireApiDocsDir(cfg: Config): string {
+  if (!cfg.apiDocsDir) {
+    throw new Error(
+      "This tool needs the PZ-API-Docs checkout, which was not found. Clone it with:\n" +
+        "  git clone https://github.com/PZ-Wiki-Modding/PZ-API-Docs.git\n" +
+        "then set PZ_API_DOCS_DIR to that checkout (the folder containing docs/source)."
+    );
+  }
+  return cfg.apiDocsDir;
 }
 
 export function requireGameDir(cfg: Config): string {
