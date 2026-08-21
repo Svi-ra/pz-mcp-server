@@ -950,7 +950,8 @@ server.registerTool(
   "pz_status",
   {
     title: "Server status",
-    description: "Show which data sources this server resolved: Javadoc, game install, mods folder.",
+    description:
+      "Show which data sources this server resolved: Javadoc, game install, decompiled source, PZ-API-Docs, mods folder.",
     inputSchema: {},
   },
   async () => {

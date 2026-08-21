@@ -52,12 +52,14 @@ fill in the paths.
 | --- | --- | --- |
 | `PZ_JAVADOC_DIR` | `../pz-javadocs-pages`, then `./javadocs` | Javadoc `pages` checkout |
 | `PZ_GAME_DIR` | common Steam locations | Game install (the folder holding `media/`) |
+| `PZ_SOURCE_DIR` | `D:/ZomboidDecompiler/ZomboidDecompiler/bin/output/source`, then `./decompiled` | Decompiled game source (the folder holding `zombie/`) |
 | `PZ_API_DOCS_DIR` | `../PZ-API-Docs`, then `./pz-api-docs` | PZ-API-Docs checkout (repo root or its `docs/source`) |
 | `PZ_MODS_DIR` | `%USERPROFILE%/Zomboid/mods` | Where mods live and get scaffolded |
 | `PZ_CACHE_DIR` | `./.cache` | Derived class-hierarchy index |
 
-Run `pz_status` to see what got resolved. The four game-file tools return a clear error
-until `PZ_GAME_DIR` points at an install; every other tool works without the game.
+Run `pz_status` to see what got resolved. Only the Javadoc is required: the game-file tools
+need `PZ_GAME_DIR`, the source tools need `PZ_SOURCE_DIR` and the reference tools need
+`PZ_API_DOCS_DIR`, and each says so plainly when its source is missing.
 
 ## Tools
 
@@ -79,6 +81,18 @@ until `PZ_GAME_DIR` points at an install; every other tool works without the gam
 | `pz_read_lua` | Read a vanilla Lua file by line range (sandboxed to the install) |
 | `pz_list_events` | Event names the game fires, with the files that declare or handle them |
 | `pz_search_script` | Item/recipe/vehicle definitions from `media/scripts`, returned as whole blocks |
+
+### Decompiled game source (needs `PZ_SOURCE_DIR`)
+
+The Javadoc gives signatures; this gives bodies. Point `PZ_SOURCE_DIR` at the output of
+[ZomboidDecompiler](https://github.com/Konijima/ZomboidDecompiler) — the folder holding the
+`zombie/` package tree, e.g. `D:/ZomboidDecompiler/ZomboidDecompiler/bin/output/source`.
+
+| Tool | What it does |
+| --- | --- |
+| `pz_search_java` | Regex search over the source — what a method actually does, who reads a tile property, how vanilla implements something |
+| `pz_read_java` | Read a class by name (`HaloTextHelper` or `zombie.characters.HaloTextHelper`), optionally a line range |
+| `pz_find_overloads` | Every declaration of a method name, with its full parameter list |
 
 ### Script & mapping reference (needs `PZ_API_DOCS_DIR`)
 
@@ -106,6 +120,9 @@ until `PZ_GAME_DIR` points at an install; every other tool works without the gam
   API, not in the mod, not in vanilla Lua — so dynamically built names can still produce
   false positives. It caught `getBodyDammage()`, `getCellz()` and a made-up event in testing
   while staying silent on correct code.
+- `pz_find_overloads` is the one to reach for before calling a Java method from Lua: the
+  Javadoc summary and `pz_lint_lua` both check names, not argument lists, so a wrong overload
+  passes every static check and only fails at runtime.
 - The PZ-API-Docs tools read the repository's `.rst` sources directly, so a plain `git clone`
   is enough — no Sphinx build. That reference is community-maintained: a parameter it does not
   list may still be valid, so cross-check with `pz_search_script` before concluding.

@@ -6,7 +6,8 @@
       "env": {
         "PZ_JAVADOC_DIR": "/absolute/path/to/pz-javadocs-pages",
         "PZ_GAME_DIR": "C:/Program Files (x86)/Steam/steamapps/common/ProjectZomboid",
-        "PZ_API_DOCS_DIR": "/absolute/path/to/PZ-API-Docs"
+        "PZ_API_DOCS_DIR": "/absolute/path/to/PZ-API-Docs",
+        "PZ_SOURCE_DIR": "D:/ZomboidDecompiler/ZomboidDecompiler/bin/output/source"
       }
     }
   }
