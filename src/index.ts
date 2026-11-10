@@ -30,6 +30,7 @@ import {
   outline,
   pageId,
 } from "./apidocs/index.js";
+import { apiDocsVersion, javadocVersion, sameMinor, sourceVersion } from "./versions.js";
 import { scaffoldMod } from "./mod/scaffold.js";
 import { validateMod } from "./mod/validate.js";
 import { lintLua } from "./mod/lint.js";
@@ -971,6 +972,19 @@ server.registerTool(
       `Mods:      ${cfg.modsDir}${fs.existsSync(cfg.modsDir) ? "" : " (missing)"}`,
       `Cache:     ${cfg.cacheDir}`,
     ];
+    const jv = javadocVersion(cfg.javadocDir);
+    const sv = cfg.sourceDir ? sourceVersion(cfg.sourceDir) : null;
+    const av = cfg.apiDocsDir ? apiDocsVersion(cfg.apiDocsDir) : null;
+    lines.push(
+      `Versions:  javadoc ${jv ?? "?"} | decompiled source ${sv ?? "?"} | api-docs ${av ?? "?"}`
+    );
+    const known = [jv, sv, av].filter((v): v is string => !!v);
+    if (known.some((v) => !sameMinor(v, known[0]))) {
+      lines.push(
+        "WARNING:   data sources come from different game builds — refresh the older one(s); " +
+          "the decompiled source is the ground truth when they disagree."
+      );
+    }
     if (fs.existsSync(cfg.modsDir)) {
       const mods = fs
         .readdirSync(cfg.modsDir, { withFileTypes: true })

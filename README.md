@@ -57,9 +57,23 @@ fill in the paths.
 | `PZ_MODS_DIR` | `%USERPROFILE%/Zomboid/mods` | Where mods live and get scaffolded |
 | `PZ_CACHE_DIR` | `./.cache` | Derived class-hierarchy index |
 
-Run `pz_status` to see what got resolved. Only the Javadoc is required: the game-file tools
+Run `pz_status` to see what got resolved and which game build each source is from. Only the Javadoc is required: the game-file tools
 need `PZ_GAME_DIR`, the source tools need `PZ_SOURCE_DIR` and the reference tools need
 `PZ_API_DOCS_DIR`, and each says so plainly when its source is missing.
+
+## Keeping data current
+
+Each source is tied to a game build, and they drift apart after a game update. `pz_status` prints
+the version of the Javadoc, the decompiled source and PZ-API-Docs, and warns when they differ.
+After a game update:
+
+1. **Game files** (`PZ_GAME_DIR`) — updated by Steam; read live, nothing to do.
+2. **Decompiled source** — re-run ZomboidDecompiler on the new `projectzomboid.jar` (it needs a full
+   JDK, not the game's bundled JRE, which lacks `jdk.jdi`):
+   `ZomboidDecompiler "<game dir>" <out dir>` — then point `PZ_SOURCE_DIR` at the folder that holds `zombie/`.
+3. **Javadoc** and **PZ-API-Docs** — `git pull` in each checkout. The Javadoc is published by a third
+   party and can lag the game by a build; the decompiled source is the ground truth when they disagree.
+4. Delete `.cache/hierarchy.json` (rebuilt on next start) and restart the MCP server.
 
 ## Tools
 
@@ -69,7 +83,7 @@ need `PZ_GAME_DIR`, the source tools need `PZ_SOURCE_DIR` and the reference tool
 | --- | --- |
 | `pz_search_class` | Fuzzy class search; also matches CamelCase initials (`IGC` → `IsoGameCharacter`) |
 | `pz_get_class` | Signature, inheritance, fields, constructors, methods with javadoc. `filter` regex for big classes, `include_inherited` to pull in supertype methods |
-| `pz_search_member` | Find a method/field across all 3,965 classes — "which class has `getModData()`?" |
+| `pz_search_member` | Find a method/field across all ~4,000 classes — "which class has `getModData()`?" |
 | `pz_list_package` | Classes and sub-packages of a package |
 | `pz_get_hierarchy` | Supertypes, subtypes, and interface implementors |
 

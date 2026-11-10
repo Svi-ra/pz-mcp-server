@@ -1,6 +1,6 @@
 import path from "node:path";
 import { listFiles, readTextFile } from "../game/files.js";
-import { collectEvents, collectGlobalFunctions } from "../game/lua.js";
+import { collectEvents, collectGlobalFunctions, collectLuaMemberFunctions } from "../game/lua.js";
 import type { JavadocIndex } from "../javadoc/index.js";
 
 export interface LintFinding {
@@ -59,9 +59,11 @@ export function lintLua(
 
   let vanillaEvents: Set<string> | null = null;
   let vanillaGlobals: Set<string> | null = null;
+  let vanillaMembers: Set<string> | null = null;
   if (opts.gameDir) {
     vanillaEvents = new Set(collectEvents(opts.gameDir).map((e) => e.name.toLowerCase()));
     vanillaGlobals = new Set(collectGlobalFunctions(opts.gameDir).map((g) => g.name.toLowerCase()));
+    vanillaMembers = collectLuaMemberFunctions(opts.gameDir);
   } else {
     notes.push(
       "Game install not configured (PZ_GAME_DIR): event names and vanilla Lua globals were not checked."
@@ -102,7 +104,8 @@ export function lintLua(
           javaFields.has(lower) ||
           modDefined.has(lower) ||
           LUA_BUILTINS.has(lower) ||
-          vanillaGlobals?.has(lower)
+          vanillaGlobals?.has(lower) ||
+          vanillaMembers?.has(lower)
         )
           continue;
         seen.add(key);

@@ -5,7 +5,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 const ROOT = "D:/pz-mcp-server";
 const env = {
   ...process.env,
-  PZ_JAVADOC_DIR: "D:/ProjectZomboidJavaDocs-develop",
+  PZ_JAVADOC_DIR: "D:/pz-javadocs-pages",
+  PZ_SOURCE_DIR: "D:/ZomboidDecompiler/ZomboidDecompiler/bin/output/source",
+  PZ_API_DOCS_DIR: "D:/PZ-API-Docs",
   PZ_GAME_DIR: "D:/Program Files/Steam/steamapps/common/ProjectZomboid",
   PZ_MODS_DIR: "C:/Users/user/Zomboid/mods",
 };

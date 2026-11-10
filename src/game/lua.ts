@@ -78,3 +78,26 @@ export function collectGlobalFunctions(gameDir: string): { name: string; site: s
   }
   return out;
 }
+
+/**
+ * Names of every method/field-function the vanilla Lua defines on a table or class:
+ * \`function ISBaseObject:derive(\`, \`function Foo.bar(\` and \`Foo.bar = function(\`.
+ * Lets the linter accept \`:derive()\` and friends as vanilla Lua rather than typos.
+ */
+export function collectLuaMemberFunctions(gameDir: string): Set<string> {
+  const out = new Set<string>();
+  const re = /^\s*(?:local\s+)?function\s+[A-Za-z_][\w.]*[:.]([A-Za-z_]\w*)\s*\(|^\s*[A-Za-z_][\w.]*\.([A-Za-z_]\w*)\s*=\s*function\b/;
+  for (const file of luaFiles(gameDir)) {
+    let text: string;
+    try {
+      text = readTextFile(file);
+    } catch {
+      continue;
+    }
+    for (const line of text.split(/\r?\n/)) {
+      const m = re.exec(line);
+      if (m) out.add((m[1] ?? m[2]).toLowerCase());
+    }
+  }
+  return out;
+}
