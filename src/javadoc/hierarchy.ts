@@ -90,19 +90,18 @@ export function ancestry(map: HierarchyMap, fqn: string): string[] {
   return out;
 }
 
+export function classUseFile(javadocDir: string, fqn: string): string {
+  const simple = fqn.split(".").pop()!;
+  const pkg = fqn.slice(0, fqn.length - simple.length - 1);
+  return path.join(javadocDir, pkg.replace(/\./g, path.sep), "class-use", `${simple}.html`);
+}
+
 /**
  * Best-effort implementors of an interface, read from its `class-use` page
  * ("Classes in ... that implement ...").
  */
 export function implementors(javadocDir: string, fqn: string): string[] {
-  const simple = fqn.split(".").pop()!;
-  const pkg = fqn.slice(0, fqn.length - simple.length - 1);
-  const file = path.join(
-    javadocDir,
-    pkg.replace(/\./g, path.sep),
-    "class-use",
-    `${simple}.html`
-  );
+  const file = classUseFile(javadocDir, fqn);
   if (!fs.existsSync(file)) return [];
   const html = fs.readFileSync(file, "utf8");
   const out = new Set<string>();

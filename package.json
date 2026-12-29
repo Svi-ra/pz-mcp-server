@@ -1,6 +1,6 @@
 {
   "name": "pz-mcp-server",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "MCP server for Project Zomboid mod development: Java API docs, vanilla Lua/script lookup, and mod project tooling.",
   "type": "module",
   "bin": {
@@ -10,7 +10,10 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "dev": "tsc --watch"
+    "update": "node dist/update/worker.js",
+    "dev": "tsc --watch",
+    "test": "node test/tools.mjs",
+    "install-skills": "node install-skills.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",

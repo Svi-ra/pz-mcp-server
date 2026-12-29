@@ -1,6 +1,6 @@
 # pz-mcp-server
 
-An MCP server for **Project Zomboid mod development**. It gives an AI assistant three things
+An MCP server for **Project Zomboid mod development**. It gives an AI assistant what
 modders constantly need:
 
 1. **The Java API** the game exposes to Lua — searchable, from the
@@ -9,9 +9,16 @@ modders constantly need:
 3. **The script/mapping reference** — every script block parameter, tile property, distribution,
    translation and XML format, from
    [PZ-API-Docs](https://github.com/PZ-Wiki-Modding/PZ-API-Docs).
-4. **Mod project tooling** — scaffold, validate, and lint a mod against the real API.
+4. **Mod project tooling** — scaffold, validate, and lint a mod against the real API; check that a Java mod's patches
+   still fit the game.
+5. **The game itself** — start it in a separate test profile, run Lua, click the UI, take screenshots, step frame by
+   frame, change weather and season.
+6. **Current sources** — when Steam updates the game, the server decompiles the new build by itself and can tell what
+   changed.
+7. **Working guides** — the skills behind all this, from two shipped mods, for any MCP client.
 
-Everything runs locally; nothing is fetched at runtime.
+Everything runs locally. The network is used for documentation only: Javadoc pages when first asked for, and once a day
+a check for a newer Javadoc and a `git pull` of PZ-API-Docs (`PZ_AUTO_UPDATE=off` turns the daily check off).
 
 ## Setup
 
@@ -19,23 +26,21 @@ Requires Node 18+.
 
 ```bash
 git clone https://github.com/Svi-ra/pz-mcp-server.git
-git clone --branch pages https://codeberg.org/albion/PZ-JavaDocs.git pz-javadocs-pages
 git clone https://github.com/PZ-Wiki-Modding/PZ-API-Docs.git
 cd pz-mcp-server && npm install && npm run build
 ```
 
-Clone both sources *next to* the server, so the layout is:
+Clone PZ-API-Docs *next to* the server, so the layout is:
 
 ```
 somewhere/
   pz-mcp-server/
-  pz-javadocs-pages/      <- the `pages` branch, ~10k html files
   PZ-API-Docs/            <- the script/mapping reference (rst sources)
 ```
 
-That is where the server looks by default; otherwise set `PZ_JAVADOC_DIR` / `PZ_API_DOCS_DIR`.
-Refresh either one later with `git pull` inside that checkout. The Javadoc is required; the
-PZ-API-Docs checkout is optional — only its four tools need it.
+That is where the server looks by default; otherwise set `PZ_API_DOCS_DIR`. The checkout is optional: only its four
+tools need it. The Javadoc needs no setup: its index (under 1 MB) is fetched at the first start, class pages when they
+are first asked for.
 
 ### Register with Claude Code
 
@@ -50,30 +55,38 @@ fill in the paths.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PZ_JAVADOC_DIR` | `../pz-javadocs-pages`, then `./javadocs` | Javadoc `pages` checkout |
+| `PZ_JAVADOC_DIR` | `../pz-javadocs-pages`, then `./javadocs` | Optional: a full copy of the Javadoc site; used while it is not older than the published one |
+| `PZ_JAVADOC_URL` | `https://albion.codeberg.page/PZ-JavaDocs` | The published Javadoc |
 | `PZ_GAME_DIR` | common Steam locations | Game install (the folder holding `media/`) |
-| `PZ_SOURCE_DIR` | `D:/ZomboidDecompiler/ZomboidDecompiler/bin/output/source`, then `./decompiled` | Decompiled game source (the folder holding `zombie/`) |
+| `PZ_AUTO_UPDATE` | `on` | `off`: no automatic decompile and no daily check; `pz_update` still works |
+| `PZ_DECOMPILED_DIR` | `./decompiled` | Where the server keeps the sources it decompiles, one folder per build |
+| `PZ_VINEFLOWER_JAR` | `./tools/vineflower*.jar`, then a ZomboidDecompiler next to the server | The decompiler |
+| `PZ_JAVA` | the game's own `jre64` | Java that runs the decompiler |
+| `PZ_SOURCE_DIR` | a ZomboidDecompiler output in the usual places | Optional: a source tree you made yourself (the folder holding `zombie/`), used until the server has one of the installed build |
 | `PZ_API_DOCS_DIR` | `../PZ-API-Docs`, then `./pz-api-docs` | PZ-API-Docs checkout (repo root or its `docs/source`) |
 | `PZ_MODS_DIR` | `%USERPROFILE%/Zomboid/mods` | Where mods live and get scaffolded |
-| `PZ_CACHE_DIR` | `./.cache` | Derived class-hierarchy index |
+| `PZ_CACHE_DIR` | `./.cache` | Derived class-hierarchy index, update state and log |
+| `PZ_BASH`, `PZ_PYTHON` | Git Bash found through `git`; `python` | For the game tools and the jar checks |
 
-Run `pz_status` to see what got resolved and which game build each source is from. Only the Javadoc is required: the game-file tools
-need `PZ_GAME_DIR`, the source tools need `PZ_SOURCE_DIR` and the reference tools need
+Run `pz_status` to see what got resolved and which game build each source is from. The Javadoc comes by itself; the game-file tools
+need `PZ_GAME_DIR`, the source tools need a decompiled source (`pz_update` makes it) and the reference tools need
 `PZ_API_DOCS_DIR`, and each says so plainly when its source is missing.
 
 ## Keeping data current
 
-Each source is tied to a game build, and they drift apart after a game update. `pz_status` prints
-the version of the Javadoc, the decompiled source and PZ-API-Docs, and warns when they differ.
-After a game update:
+Each source is tied to a game build. `pz_status` prints the versions and the state of updates.
 
-1. **Game files** (`PZ_GAME_DIR`) — updated by Steam; read live, nothing to do.
-2. **Decompiled source** — re-run ZomboidDecompiler on the new `projectzomboid.jar` (it needs a full
-   JDK, not the game's bundled JRE, which lacks `jdk.jdi`):
-   `ZomboidDecompiler "<game dir>" <out dir>` — then point `PZ_SOURCE_DIR` at the folder that holds `zombie/`.
-3. **Javadoc** and **PZ-API-Docs** — `git pull` in each checkout. The Javadoc is published by a third
-   party and can lag the game by a build; the decompiled source is the ground truth when they disagree.
-4. Delete `.cache/hierarchy.json` (rebuilt on next start) and restart the MCP server.
+- **Game files** are read live from the install.
+- **Decompiled source.** Put [Vineflower](https://github.com/Vineflower/vineflower/releases)'s jar into `tools/` once.
+  At start and before tool calls (at most once a minute) the server compares the hash of `projectzomboid.jar` with the
+  builds it has. A new jar is decompiled in the background, at low priority on half the cores: a few minutes and up to
+  6 GB of memory. The tools switch over when it is complete; until then they answer from the older source and say so.
+  It never starts while the game runs, only one runs at a time however many servers are open, a jar that failed is not
+  retried until it changes, and the last three builds are kept for `pz_diff_java`.
+- **Javadoc** and **PZ-API-Docs** are checked once a day; the first is mirrored page by page in `.cache/javadoc`, the
+  second gets `git pull --ff-only`. The Javadoc is published by a third party and can lag the game; the decompiled
+  source is the ground truth when they disagree.
+- By hand: `pz_update`, or `npm run update` (`-- source`, `-- docs`, `--force`). Log: `.cache/update.log`.
 
 ## Tools
 
@@ -96,17 +109,18 @@ After a game update:
 | `pz_list_events` | Event names the game fires, with the files that declare or handle them |
 | `pz_search_script` | Item/recipe/vehicle definitions from `media/scripts`, returned as whole blocks |
 
-### Decompiled game source (needs `PZ_SOURCE_DIR`)
+### Decompiled game source
 
-The Javadoc gives signatures; this gives bodies. Point `PZ_SOURCE_DIR` at the output of
-[ZomboidDecompiler](https://github.com/Konijima/ZomboidDecompiler) — the folder holding the
-`zombie/` package tree, e.g. `D:/ZomboidDecompiler/ZomboidDecompiler/bin/output/source`.
+The Javadoc gives signatures; this gives bodies. The server makes it itself (see *Keeping data current*).
 
 | Tool | What it does |
 | --- | --- |
 | `pz_search_java` | Regex search over the source — what a method actually does, who reads a tile property, how vanilla implements something |
 | `pz_read_java` | Read a class by name (`HaloTextHelper` or `zombie.characters.HaloTextHelper`), optionally a line range |
 | `pz_find_overloads` | Every declaration of a method name, with its full parameter list |
+| `pz_diff_java` | What changed between two builds: classes, declarations, or the bodies of one class. Trees made by different decompilers differ in style too |
+| `pz_check_patches` | A Java mod's ZombieBuddy `@Patch` targets against the source: which classes and methods are gone |
+| `pz_update` | Decompile the installed game and refresh the documentation now |
 
 ### Script & mapping reference (needs `PZ_API_DOCS_DIR`)
 
@@ -117,6 +131,34 @@ The Javadoc gives signatures; this gives bodies. Point `PZ_SOURCE_DIR` at the ou
 | `pz_search_api_docs` | Regex search over the whole reference |
 | `pz_find_script_param` | A parameter or property by name across every block: type, default, min/max, allowed values |
 
+### The running game (Windows, needs Git Bash)
+
+These drive the game through [PZ-Test-Bridge](https://github.com/Svi-ra/PZ-Test-Bridge), a development-only mod that
+needs ZombieBuddy. Tests run in their own profile (`<home>/ZomboidTest`: mods, saves, options), so your saves and mod
+list are not touched. The player gets god mode on entering, and Lua that takes it away is refused unless you allow it.
+TestBridge runs any Lua it is given: never enable it in saves you play.
+
+| Tool | What it does |
+| --- | --- |
+| `pz_game_start`, `pz_game_wait` | Mod list, launch, latest save or a new test world; long steps go on in the background |
+| `pz_game_status`, `pz_game_log` | State, profile and saves; errors and one mod's lines from `console.txt` |
+| `pz_game_lua` | Lua in the running game, like the debug console |
+| `pz_game_ui` | The UI as a tree; click by id or text |
+| `pz_game_shot` | Screenshot, returned as a picture |
+| `pz_game_frames` | Pause, step frame by frame with a probe and a picture of each, unpause |
+| `pz_game_weather` | Weather and season |
+| `pz_game_quit` | Close the game properly |
+| `pz_modcheck` | Static check of another mod: patches, replaced files, risky calls, conflicts with your jar (needs Python) |
+
+### Guides
+
+`pz_guide` serves the skills in [`skills/`](skills): `pz-mod-development`, `pz-java-mod`, `pz-game-control`,
+`steam-workshop`, `workshop-feedback`. In Claude Code they can also be installed as skills:
+
+```bash
+npm run install-skills              # leaves skills that differ alone; -- --force replaces them, with a backup
+```
+
 ### Mod projects
 
 | Tool | What it does |
@@ -124,7 +166,7 @@ The Javadoc gives signatures; this gives bodies. Point `PZ_SOURCE_DIR` at the ou
 | `pz_scaffold_mod` | New mod skeleton: `mod.info`, client/server/shared Lua, a script file, a translation stub |
 | `pz_validate_mod` | mod.info keys, poster, `media/lua` placement, script `module` wrappers, brace balance, Translate folders |
 | `pz_lint_lua` | Flags `:method()` calls that exist on no Java class, engine globals that don't exist, and `Events.X` names the game never fires |
-| `pz_status` | Which data sources resolved |
+| `pz_status` | Which data sources resolved, their versions, and the state of updates |
 
 ## Notes
 
@@ -146,6 +188,7 @@ The Javadoc gives signatures; this gives bodies. Point `PZ_SOURCE_DIR` at the ou
 
 ```bash
 npm run build
+npm test                               # updates, version diff, guides, safety; no running game needed
 node test/smoke.mjs                    # every tool, over a real stdio session
 node test/lint.mjs <mod-folder>        # validate + lint one mod
 node test/gamefiles.mjs                # game-file tools (set PZ_GAME_DIR first)

@@ -5,11 +5,18 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 
-import { loadConfig, requireApiDocsDir, requireGameDir, requireSourceDir } from "./config.js";
+import { activeSource, loadConfig, requireApiDocsDir, requireGameDir, requireSourceDir } from "./config.js";
+import { diffBodies, diffDeclarations, sourceTrees, type SourceTree } from "./game/diff.js";
+import { registerPlayTools } from "./play/tools.js";
+import { modcheck } from "./play/index.js";
+import { listSkills, readSkillFile, skillsDir } from "./skills/index.js";
+import { autoUpdate, autoUpdateOn, sourceOutdated } from "./update/auto.js";
+import { findVineflower, readState, runningUpdate, startUpdate, statePaths } from "./update/state.js";
 import { JavadocIndex } from "./javadoc/index.js";
+import { ensurePages, pickJavadoc, updateMirror } from "./javadoc/mirror.js";
 import { loadClassPage, type MemberDoc } from "./javadoc/classpage.js";
-import { loadHierarchy, allSubtypes, ancestry, implementors } from "./javadoc/hierarchy.js";
-import { cachedList, globToRegExp, readTextFile, searchFiles } from "./game/files.js";
+import { loadHierarchy, allSubtypes, ancestry, classUseFile, implementors } from "./javadoc/hierarchy.js";
+import { cachedList, globToRegExp, listFiles, readTextFile, searchFiles } from "./game/files.js";
 import { allScriptBlocks } from "./game/scripts.js";
 import { collectEvents, luaRoot } from "./game/lua.js";
 import {
@@ -30,13 +37,55 @@ import {
   outline,
   pageId,
 } from "./apidocs/index.js";
+import { compareVersions } from "./update/source.js";
 import { apiDocsVersion, javadocVersion, sameMinor, sourceVersion } from "./versions.js";
 import { scaffoldMod } from "./mod/scaffold.js";
 import { validateMod } from "./mod/validate.js";
 import { lintLua } from "./mod/lint.js";
 
 const cfg = loadConfig();
-const javadoc = new JavadocIndex(cfg.javadocDir);
+fs.mkdirSync(cfg.cacheDir, { recursive: true });
+if (!cfg.javadocDir) {
+  // First start without a checkout: under 1 MB, then everything else comes page by page.
+  await updateMirror(cfg.cacheDir, null).catch((e) => {
+    throw new Error(`No Project Zomboid Javadoc on disk, and fetching it failed: ${(e as Error).message}`);
+  });
+  cfg.javadocDir = pickJavadoc(null, cfg.cacheDir)!;
+}
+let javadoc = new JavadocIndex(cfg.javadocDir);
+let javadocStamp = javadocMtime();
+
+function javadocMtime(): number {
+  try {
+    return fs.statSync(path.join(cfg.javadocDir, "member-search-index.js")).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** Before each call: pick up a Javadoc that arrived meanwhile, and start an update that is due. */
+function refresh() {
+  void autoUpdate(cfg).catch(() => {});
+  const dir = pickJavadoc(cfg.configuredJavadocDir, cfg.cacheDir) ?? cfg.javadocDir;
+  if (dir === cfg.javadocDir && javadocMtime() === javadocStamp) return;
+  try {
+    javadoc = new JavadocIndex(dir);
+    cfg.javadocDir = dir;
+    javadocStamp = javadocMtime();
+  } catch {
+    /* keep the loaded one */
+  }
+}
+
+/** Said under every answer that quotes the source, when that source is not the installed game's. */
+function sourceNote(): string {
+  if (!sourceOutdated(cfg)) return "";
+  const v = activeSource(cfg) ? sourceVersion(activeSource(cfg)!.dir) : null;
+  return (
+    `\n\nNOTE: this source (${v ?? "unknown version"}) was not made from the installed game's jar and may differ from it. ` +
+    (runningUpdate(cfg.cacheDir) ? "A fresh one is being made now." : "Run pz_update to make a fresh one.")
+  );
+}
 
 const text = (s: string) => ({ content: [{ type: "text" as const, text: s }] });
 const fail = (s: string) => ({ content: [{ type: "text" as const, text: s }], isError: true });
@@ -116,7 +165,7 @@ function modRootFor(modPath: string): string {
 }
 
 const server = new McpServer(
-  { name: "pz-mcp-server", version: "1.0.0" },
+  { name: "pz-mcp-server", version: "1.1.0" },
   {
     instructions:
       "Project Zomboid modding helper. `pz_search_class` / `pz_get_class` / `pz_search_member` " +
@@ -127,13 +176,25 @@ const server = new McpServer(
       "the PZ-API-Docs reference — script block parameters, tile properties, distributions, " +
       "translation and XML formats — which the Javadoc does not cover. " +
       "When writing mod Lua, verify method names with pz_get_class before using them; " +
-      "when writing a script block, check its parameters with pz_get_api_doc.",
+      "when writing a script block, check its parameters with pz_get_api_doc. " +
+      "`pz_guide` holds the working rules (mod development, Java mods, in-game testing, Workshop release and feedback): " +
+      "read the matching topic before that kind of work. " +
+      "`pz_game_*` drive a running game for tests, in a separate test profile; the player stays in god mode. " +
+      "The decompiled source follows the installed game by itself; after a game update use `pz_diff_java` and " +
+      "`pz_check_patches`.",
   }
 );
 
+/** registerTool, with the freshness check in front of every handler. */
+const tool: typeof server.registerTool = (name, config, cb) =>
+  server.registerTool(name, config, ((...a: unknown[]) => {
+    refresh();
+    return (cb as (...x: unknown[]) => unknown)(...a);
+  }) as typeof cb);
+
 /* ------------------------------------------------------------------ Javadoc */
 
-server.registerTool(
+tool(
   "pz_search_class",
   {
     title: "Search Java classes",
@@ -155,7 +216,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_get_class",
   {
     title: "Get Java class API",
@@ -182,6 +243,13 @@ server.registerTool(
     }
     const fqn = JavadocIndex.fqn(t);
     const file = javadoc.typeFile(t);
+    try {
+      const parents = include_inherited ? ancestry(loadHierarchy(cfg.javadocDir, cfg.cacheDir), fqn) : [];
+      const types = parents.map((p) => javadoc.resolveType(p)).filter((p) => p !== null);
+      await ensurePages(cfg.javadocDir, cfg.cacheDir, [file, ...types.map((p) => javadoc.typeFile(p))]);
+    } catch (e) {
+      return fail(`Could not fetch the Javadoc page: ${(e as Error).message}. pz_read_java still works offline.`);
+    }
     if (!fs.existsSync(file)) return fail(`Javadoc page missing for ${fqn} (${file}).`);
     const { doc, fields, methods } = collectMembers(fqn, include_inherited ?? false);
     const max = limit ?? 150;
@@ -231,7 +299,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_search_member",
   {
     title: "Search methods and fields",
@@ -260,7 +328,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_list_package",
   {
     title: "List a package",
@@ -289,7 +357,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_get_hierarchy",
   {
     title: "Class hierarchy",
@@ -312,6 +380,8 @@ server.registerTool(
     const map = loadHierarchy(cfg.javadocDir, cfg.cacheDir);
     const parents = ancestry(map, fqn);
     const subs = allSubtypes(map, fqn, depth ?? 2);
+    // Without the network only the implementors are missing.
+    await ensurePages(cfg.javadocDir, cfg.cacheDir, [classUseFile(cfg.javadocDir, fqn)]).catch(() => {});
     const impl = implementors(cfg.javadocDir, fqn);
     const max = limit ?? 100;
 
@@ -332,7 +402,7 @@ server.registerTool(
 
 /* -------------------------------------------------------------- Game files */
 
-server.registerTool(
+tool(
   "pz_search_lua",
   {
     title: "Search vanilla Lua",
@@ -378,7 +448,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_read_lua",
   {
     title: "Read a vanilla Lua file",
@@ -410,7 +480,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_list_events",
   {
     title: "List Lua events",
@@ -429,7 +499,7 @@ server.registerTool(
     } catch (e) {
       return fail((e as Error).message);
     }
-    let events = collectEvents(gameDir);
+    let events = collectEvents(gameDir, activeSource(cfg)?.dir);
     if (query) {
       const q = query.toLowerCase();
       events = events.filter((e) => e.name.toLowerCase().includes(q));
@@ -444,7 +514,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_search_script",
   {
     title: "Search item/recipe scripts",
@@ -484,7 +554,7 @@ server.registerTool(
 
 /* --------------------------------------------------------------- Mod tools */
 
-server.registerTool(
+tool(
   "pz_scaffold_mod",
   {
     title: "Create a mod skeleton",
@@ -528,7 +598,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_validate_mod",
   {
     title: "Validate a mod project",
@@ -550,7 +620,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_lint_lua",
   {
     title: "Lint mod Lua against the Java API",
@@ -564,8 +634,15 @@ server.registerTool(
   async ({ mod_path, limit }) => {
     const root = modRootFor(mod_path);
     if (!fs.existsSync(root)) return fail(`No such folder: ${root}`);
+    let jarFunctions: string[] = [];
+    if (listFiles(root, [".jar"]).length) {
+      const r = modcheck(cfg, ["--lua", root]);
+      if (r.ok) jarFunctions = JSON.parse(r.out) as string[];
+    }
     const { findings, checked, notes } = lintLua(root, javadoc, {
       gameDir: cfg.gameDir,
+      sourceDir: activeSource(cfg)?.dir,
+      jarFunctions,
       maxFindings: limit ?? 80,
     });
     const out = [`# Lint ${root}`, `${checked} Lua file(s) checked, ${findings.length} finding(s).`];
@@ -581,7 +658,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_search_java",
   {
     title: "Search decompiled game source",
@@ -631,11 +708,11 @@ server.registerTool(
       out.push(h.context ?? h.text);
       out.push("```");
     }
-    return text(out.join("\n"));
+    return text(out.join("\n") + sourceNote());
   }
 );
 
-server.registerTool(
+tool(
   "pz_read_java",
   {
     title: "Read decompiled class source",
@@ -664,11 +741,11 @@ server.registerTool(
     }
     const rel = path.relative(sourceDir, file).replace(/\\/g, "/");
     const { text: body, total, from, to } = readClassSource(file, start_line, end_line);
-    return text(`${rel} (lines ${from}-${to} of ${total})\n\`\`\`java\n${body}\n\`\`\``);
+    return text(`${rel} (lines ${from}-${to} of ${total})\n\`\`\`java\n${body}\n\`\`\`${sourceNote()}`);
   }
 );
 
-server.registerTool(
+tool(
   "pz_find_overloads",
   {
     title: "Find every overload of a method",
@@ -698,9 +775,201 @@ server.registerTool(
       out.push(`- ${h.className}:${h.line}`);
       out.push(`    ${h.signature}`);
     }
-    return text(out.join("\n"));
+    return text(out.join("\n") + sourceNote());
   }
 );
+
+/* ------------------------------------------------- Game versions and updates */
+
+function findTree(trees: SourceTree[], want: string): SourceTree | null {
+  return (
+    trees.find((t) => path.resolve(t.dir) === path.resolve(want)) ??
+    trees.find((t) => t.version === want) ??
+    trees.find((t) => t.version.startsWith(`${want}.`)) ??
+    (fs.existsSync(path.join(want, "zombie")) ? { dir: path.resolve(want), version: sourceVersion(want) ?? "?" } : null)
+  );
+}
+
+tool(
+  "pz_diff_java",
+  {
+    title: "Compare two game versions",
+    description:
+      "What changed in the game's Java code between two decompiled builds: classes added and removed, declarations gone and new. Use after a game update. With `class_name` and `bodies`, a text diff of that class.",
+    inputSchema: {
+      class_name: z.string().optional().describe("One class"),
+      package_prefix: z.string().optional().describe("e.g. 'zombie.iso.fboRenderChunk'"),
+      old: z.string().optional().describe("Version ('42.22') or folder; default: the newest build older than `new`"),
+      new: z.string().optional().describe("Version or folder; default: the source in use"),
+      bodies: z.boolean().default(false).optional().describe("Text diff; needs class_name"),
+      limit: z.number().int().min(1).max(500).default(60).optional().describe("Max classes listed"),
+    },
+  },
+  async ({ class_name, package_prefix, old, new: fresh, bodies, limit }) => {
+    const trees = sourceTrees(cfg);
+    const have = trees.map((t) => `${t.version} (${t.dir})`).join(", ") || "none";
+    const activeDir = activeSource(cfg)?.dir;
+    const b = fresh ? findTree(trees, fresh) : (trees.find((t) => t.dir === activeDir) ?? null);
+    if (!b) return fail(`No source for ${fresh ?? "the current game"}. Available: ${have}`);
+    const older = trees
+      .filter((t) => compareVersions(t.version, b.version) < 0)
+      .sort((x, y) => compareVersions(y.version, x.version));
+    const a = old ? findTree(trees, old) : (older[0] ?? null);
+    if (!a) return fail(`No older source to compare ${b.version} with. Available: ${have}`);
+    const title = `${a.version} (${a.dir}) -> ${b.version} (${b.dir})`;
+
+    if (class_name) {
+      const fa = resolveClassFile(a.dir, class_name);
+      const fb = resolveClassFile(b.dir, class_name);
+      if (!fa && !fb) return fail(`No class "${class_name}" in either version.`);
+      if (!fa || !fb) return text(`${class_name}: ${fa ? "REMOVED" : "ADDED"} in ${title}`);
+      if (bodies) {
+        const d = diffBodies(fa, fb);
+        const lines = d.split("\n");
+        return text(
+          `${title}\n` +
+            (d.trim()
+              ? `\`\`\`diff\n${lines.slice(0, 600).join("\n")}\n\`\`\`` +
+                (lines.length > 600 ? `\n... ${lines.length - 600} more lines` : "")
+              : "No textual difference.")
+        );
+      }
+      const cls = path.relative(b.dir, fb).replace(/\.java$/, "").replace(/[\\/]/g, ".");
+      const [d] = diffDeclarations(a.dir, b.dir, (c) => c === cls);
+      if (!d) return text(`${cls}: same declarations in ${title}. Bodies may differ: pass \`bodies: true\`.`);
+      return text([`${cls}, ${title}`, ...d.gone.map((x) => `- ${x}`), ...d.fresh.map((x) => `+ ${x}`)].join("\n"));
+    }
+
+    const all = diffDeclarations(a.dir, b.dir, (c) => !package_prefix || c.startsWith(package_prefix));
+    const by = (s: string) => all.filter((d) => d.status === s);
+    const max = limit ?? 60;
+    const list = (ds: typeof all) =>
+      ds.slice(0, max).map((d) => `- ${d.className}`).concat(ds.length > max ? [`- ... ${ds.length - max} more`] : []);
+    const changed = by("changed");
+    return text(
+      [
+        title,
+        "",
+        `Removed classes (${by("removed").length}):`,
+        ...list(by("removed")),
+        `Added classes (${by("added").length}):`,
+        ...list(by("added")),
+        `Changed declarations (${changed.length} classes; - gone, + new):`,
+        ...changed.slice(0, max).flatMap((d) => [
+          d.className,
+          ...d.gone.slice(0, 12).map((x) => `  - ${x}`),
+          ...d.fresh.slice(0, 12).map((x) => `  + ${x}`),
+          ...(d.gone.length > 12 || d.fresh.length > 12 ? ["  ... more: pass class_name"] : []),
+        ]),
+        ...(changed.length > max ? [`... ${changed.length - max} more classes: raise \`limit\` or pass \`package_prefix\``] : []),
+        "",
+        "Bodies can change while declarations stay: check hooked methods with class_name + bodies.",
+      ].join("\n")
+    );
+  }
+);
+
+tool(
+  "pz_check_patches",
+  {
+    title: "Check a Java mod's patches against the game",
+    description:
+      "Read the ZombieBuddy @Patch targets out of a mod's jar and check that each class and method still exists in the decompiled source. Run after a game update and before a release. Names only: overloads are listed for you to compare. Needs Python.",
+    inputSchema: {
+      mod_path: z.string().describe("Mod folder name in the mods directory, an absolute path, a jar, or a Workshop id"),
+    },
+  },
+  async ({ mod_path }) => {
+    let sourceDir: string;
+    try {
+      sourceDir = requireSourceDir(cfg);
+    } catch (e) {
+      return fail((e as Error).message);
+    }
+    const r = modcheck(cfg, ["--patches", /^\d+$/.test(mod_path) ? mod_path : modRootFor(mod_path)]);
+    if (!r.ok) return fail(r.out);
+    const patches = JSON.parse(r.out) as { jar: string; className: string; methodName: string; by: string[] }[];
+    if (!patches.length) return text("No ZombieBuddy patches found in this mod's jars.");
+    const missing: string[] = [];
+    const other: string[] = [];
+    const good: string[] = [];
+    for (const p of patches) {
+      const who = `${p.className}.${p.methodName}  <- ${p.by.join(", ")}`;
+      if (!p.className.startsWith("zombie.")) {
+        other.push(`- ${who}`);
+        continue;
+      }
+      const outer = p.className.replace(/\$/g, ".");
+      const file = resolveClassFile(sourceDir, outer);
+      const wantPath = path.join(sourceDir, ...p.className.split("$")[0].split(".")) + ".java";
+      if (!file || path.resolve(file) !== path.resolve(wantPath)) {
+        missing.push(`- CLASS GONE: ${who}`);
+        continue;
+      }
+      const ctor = p.methodName === "<init>";
+      const hits = ctor ? [] : findMembers(sourceDir, p.methodName, { className: outer });
+      if (!ctor && !hits.length) missing.push(`- METHOD GONE: ${who}`);
+      else good.push(`- ${who}${hits.map((h) => `\n    ${h.line}: ${h.signature}`).join("")}`);
+    }
+    return text(
+      [
+        `${patches.length} patched method(s) against game source ${sourceVersion(sourceDir) ?? "?"}: ${missing.length} missing.`,
+        ...(missing.length ? ["", "Missing (inherited methods are not declared here: check the supertype):", ...missing] : []),
+        "",
+        `Found (${good.length}):`,
+        ...good,
+        ...(other.length ? ["", "Not game classes, not checked:", ...other] : []),
+      ].join("\n") + sourceNote()
+    );
+  }
+);
+
+tool(
+  "pz_update",
+  {
+    title: "Update the data sources",
+    description:
+      "Bring the data up to the installed game: decompile projectzomboid.jar when it changed, and fetch the newest Javadoc index and PZ-API-Docs (network). Runs in the background for some minutes; pz_status shows progress. The server also does this by itself unless PZ_AUTO_UPDATE=off.",
+    inputSchema: {
+      what: z.enum(["all", "source", "docs"]).default("all").optional(),
+      force: z.boolean().default(false).optional().describe("Decompile again even if this jar was done"),
+    },
+  },
+  async ({ what, force }) => {
+    if (runningUpdate(cfg.cacheDir)) return text(`Already running.\n${updateLines().join("\n")}`);
+    const w = what ?? "all";
+    if (w === "source" && !force && cfg.gameDir && !sourceOutdated(cfg)) {
+      return text("The source already matches the installed game.");
+    }
+    startUpdate(w === "all" ? ["docs", "source"] : [w], force);
+    return text("Started in the background. pz_status shows the result; the tools switch to the new data by themselves.");
+  }
+);
+
+tool(
+  "pz_guide",
+  {
+    title: "Working guides",
+    description:
+      "Working rules and recipes for PZ modding, learned on real mods: mod development, Java/ZombieBuddy mods, testing in the running game, Workshop release, Workshop feedback. Without a topic: the list. Read the matching one before that kind of work.",
+    inputSchema: {
+      topic: z.string().optional().describe("e.g. 'pz-java-mod'"),
+      file: z.string().optional().describe("A further file of that guide, e.g. 'references/signing.md'"),
+    },
+  },
+  async ({ topic, file }) => {
+    const skills = listSkills();
+    if (!topic) return text(skills.map((s) => `## ${s.name}\n${s.description}`).join("\n\n"));
+    const s = skills.find((x) => x.name === topic) ?? skills.find((x) => x.name.includes(topic));
+    if (!s) return fail(`No guide "${topic}". Guides: ${skills.map((x) => x.name).join(", ")}`);
+    const body = readSkillFile(s, file);
+    if (body === null) return fail(`${s.name} has no file "${file}". Files: SKILL.md, ${s.files.join(", ")}`);
+    const more = file ? "" : `\n\n---\nFolder (<skill> above): ${s.dir}\nFurther files: ${s.files.join(", ") || "none"}`;
+    return text(body + more);
+  }
+);
+
+registerPlayTools(tool, cfg);
 
 /* ------------------------------------------------------------- PZ-API-Docs */
 
@@ -715,7 +984,7 @@ function apiDocsRootOrFail(): { root: string } | { error: ReturnType<typeof fail
 
 const SECTIONS = "scripts, mapping, java, translations, xml";
 
-server.registerTool(
+tool(
   "pz_list_api_docs",
   {
     title: "List PZ-API-Docs pages",
@@ -755,7 +1024,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_get_api_doc",
   {
     title: "Read a PZ-API-Docs page",
@@ -856,7 +1125,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_search_api_docs",
   {
     title: "Search PZ-API-Docs",
@@ -901,7 +1170,7 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+tool(
   "pz_find_script_param",
   {
     title: "Find a script parameter",
@@ -947,7 +1216,19 @@ server.registerTool(
   }
 );
 
-server.registerTool(
+function updateLines(): string[] {
+  const st = readState(cfg.cacheDir);
+  const pid = runningUpdate(cfg.cacheDir);
+  const out = [
+    `Updates:   automatic ${autoUpdateOn() ? "on" : "off (PZ_AUTO_UPDATE)"}${pid ? ` | RUNNING (pid ${pid}, log ${statePaths(cfg.cacheDir).log})` : ""}`,
+  ];
+  if (st.sourceResult) out.push(`  source:  ${st.sourceResult}`);
+  if (st.docsResult) out.push(`  docs:    ${st.docsResult} (${new Date(st.docsCheckedAt ?? 0).toISOString().slice(0, 16)}Z)`);
+  if (!findVineflower()) out.push("  Vineflower not found: the source cannot be made (see README, Keeping data current)");
+  return out;
+}
+
+tool(
   "pz_status",
   {
     title: "Server status",
@@ -956,13 +1237,16 @@ server.registerTool(
     inputSchema: {},
   },
   async () => {
+    const src = activeSource(cfg);
     const lines = [
       `Javadoc:   ${cfg.javadocDir} (${javadoc.types.length} classes, ${javadoc.members.length} members, ${javadoc.packages.length} packages)`,
       `Game:      ${cfg.gameDir ?? "not found — set PZ_GAME_DIR to enable the Lua/script tools"}`,
       `Source:    ${
-        cfg.sourceDir
-          ? `${cfg.sourceDir} (${javaFiles(cfg.sourceDir).length} .java files)`
-          : "not found — set PZ_SOURCE_DIR to enable pz_search_java / pz_read_java / pz_find_overloads"
+        src
+          ? `${src.dir} (${javaFiles(src.dir).length} .java files) — ${
+              src.current ? "made from the installed game" : "NOT made from the installed game's jar: pz_update"
+            }`
+          : "none yet — pz_update makes it from the installed game"
       }`,
       `API docs:  ${
         cfg.apiDocsDir
@@ -973,7 +1257,7 @@ server.registerTool(
       `Cache:     ${cfg.cacheDir}`,
     ];
     const jv = javadocVersion(cfg.javadocDir);
-    const sv = cfg.sourceDir ? sourceVersion(cfg.sourceDir) : null;
+    const sv = src ? sourceVersion(src.dir) : null;
     const av = cfg.apiDocsDir ? apiDocsVersion(cfg.apiDocsDir) : null;
     lines.push(
       `Versions:  javadoc ${jv ?? "?"} | decompiled source ${sv ?? "?"} | api-docs ${av ?? "?"}`
@@ -985,6 +1269,7 @@ server.registerTool(
           "the decompiled source is the ground truth when they disagree."
       );
     }
+    lines.push(...updateLines(), `Guides:    ${listSkills().map((s) => s.name).join(", ")} (pz_guide; ${skillsDir})`);
     if (fs.existsSync(cfg.modsDir)) {
       const mods = fs
         .readdirSync(cfg.modsDir, { withFileTypes: true })
@@ -998,3 +1283,4 @@ server.registerTool(
 
 const transport = new StdioServerTransport();
 await server.connect(transport);
+void autoUpdate(cfg).catch(() => {});

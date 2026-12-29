@@ -17,7 +17,9 @@ const LUA_BUILTINS = new Set(
     "insert remove concat sort unpack format gsub gmatch match find sub len rep upper lower byte char reverse " +
     "floor ceil abs max min random randomseed sqrt pow huge pi sin cos tan atan exp log fmod modf " +
     "date time clock difftime tostring tonumber type pairs ipairs next select rawget rawset rawequal setmetatable getmetatable " +
-    "close read write lines open assert error pcall xpcall print require load loadstring dofile"
+    "close read write lines open assert error pcall xpcall print require load loadstring dofile " +
+    // java.io readers and writers the game hands to Lua; the Javadoc covers only the game
+    "readline ready writeln"
   ).split(" ")
 );
 
@@ -34,6 +36,10 @@ export interface LintOptions {
   /** Also check `Events.X.Add` names (needs the game install). */
   gameDir?: string | null;
   maxFindings?: number;
+  /** Decompiled source: the engine declares many events only there. */
+  sourceDir?: string | null;
+  /** Lua functions the mod's own jar adds. */
+  jarFunctions?: string[];
 }
 
 export function lintLua(
@@ -61,7 +67,7 @@ export function lintLua(
   let vanillaGlobals: Set<string> | null = null;
   let vanillaMembers: Set<string> | null = null;
   if (opts.gameDir) {
-    vanillaEvents = new Set(collectEvents(opts.gameDir).map((e) => e.name.toLowerCase()));
+    vanillaEvents = new Set(collectEvents(opts.gameDir, opts.sourceDir).map((e) => e.name.toLowerCase()));
     vanillaGlobals = new Set(collectGlobalFunctions(opts.gameDir).map((g) => g.name.toLowerCase()));
     vanillaMembers = collectLuaMemberFunctions(opts.gameDir);
   } else {
@@ -71,11 +77,12 @@ export function lintLua(
   }
 
   // Names defined anywhere in this mod count as known.
-  const modDefined = new Set<string>();
+  const modDefined = new Set<string>((opts.jarFunctions ?? []).map((n) => n.toLowerCase()));
   const texts = new Map<string, string>();
   for (const f of files) {
     try {
-      const t = readTextFile(f);
+      // Block comments go, their line breaks stay: line numbers must hold.
+      const t = readTextFile(f).replace(/--\[(=*)\[[\s\S]*?\]\1\]/g, (c) => c.replace(/[^\n]/g, ""));
       texts.set(f, t);
       for (const n of collectLocalDefinitions(t)) modDefined.add(n);
     } catch {
@@ -90,8 +97,8 @@ export function lintLua(
     const rel = path.relative(root, file).replace(/\\/g, "/");
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length && findings.length < max; i++) {
-      const line = lines[i];
-      if (/^\s*--/.test(line)) continue;
+      if (/^\s*--/.test(lines[i])) continue;
+      const line = lines[i].replace(/\s--(?!\[).*$/, "");
       const where = `${rel}:${i + 1}`;
 
       for (const m of line.matchAll(/:(\w+)\s*\(/g)) {

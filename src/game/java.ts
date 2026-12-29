@@ -108,10 +108,18 @@ export function findMembers(
     const lines = text.split(/\r?\n/);
     for (let i = 0; i < lines.length && hits.length < limit; i++) {
       if (!decl.test(lines[i])) continue;
-      hits.push({ className, line: i + 1, signature: lines[i].trim().replace(/\s*\{\s*$/, "") });
+      hits.push({ className, line: i + 1, signature: joinDeclaration(lines, i).replace(/\s*\{\s*$/, "") });
     }
   }
   return hits;
+}
+
+/** The declaration starting at line `i`, put on one line: decompilers wrap long parameter lists. */
+export function joinDeclaration(lines: string[], i: number): string {
+  let s = lines[i].trim();
+  const open = (t: string) => (t.match(/\(/g)?.length ?? 0) - (t.match(/\)/g)?.length ?? 0);
+  for (let n = 1; n < 40 && open(s) > 0 && i + n < lines.length; n++) s += ` ${lines[i + n].trim()}`;
+  return s.replace(/\(\s+/g, "(").replace(/\s+\)/g, ")");
 }
 
 function escapeRegExp(s: string): string {

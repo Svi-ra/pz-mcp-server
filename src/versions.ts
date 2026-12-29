@@ -33,12 +33,12 @@ export function javadocVersion(javadocDir: string): string | null {
   return head?.match(/PZ JavaDocs\s+(\d+\.\d+(?:\.\d+)?)/i)?.[1] ?? null;
 }
 
-/** `new GameVersion(42, 22, "")` in the decompiled zombie/core/Core.java. */
+/** `new GameVersion(42, 23, 0, "")` (42.22 and older: `(42, 22, "")`) in the decompiled zombie/core/Core.java. */
 export function sourceVersion(sourceDir: string): string | null {
   try {
     const src = fs.readFileSync(path.join(sourceDir, "zombie", "core", "Core.java"), "utf8");
-    const m = src.match(/gameVersion\s*=\s*new GameVersion\(\s*(\d+)\s*,\s*(\d+)/);
-    return m ? `${m[1]}.${m[2]}` : null;
+    const m = src.match(/gameVersion\s*=\s*new GameVersion\(\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?/);
+    return m ? [m[1], m[2], m[3]].filter(Boolean).join(".") : null;
   } catch {
     return null;
   }

@@ -3,16 +3,23 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { pickJavadoc } from "./javadoc/mirror.js";
+import { pickSource, type ActiveSource } from "./update/source.js";
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(here, "..");
 
 export interface Config {
-  /** Root of the generated Javadoc (the `pages` branch of PZ-JavaDocs). */
+  /** Root of the Javadoc in use; changes when a newer one arrives. "" when there is none yet. */
   javadocDir: string;
+  /** A Javadoc checkout the user made, or null. */
+  configuredJavadocDir: string | null;
   /** Project Zomboid install directory (the one containing `media/`), or null. */
   gameDir: string | null;
-  /** Decompiled game source root (the folder containing `zombie/`), or null. */
-  sourceDir: string | null;
+  /** Decompiled source the user pointed at or an old default location, or null. See `activeSource`. */
+  configuredSourceDir: string | null;
+  /** Where this server keeps the sources it decompiled itself, one folder per game build. */
+  decompiledDir: string;
   /** PZ-API-Docs checkout — the folder holding `docs/source`, or null. */
   apiDocsDir: string | null;
   /** Folder holding local mods, normally %USERPROFILE%\Zomboid\mods. */
@@ -43,6 +50,7 @@ function detectGameDir(): string | null {
     "C:\\Program Files (x86)\\Steam",
     "C:\\Program Files\\Steam",
     "C:\\SteamLibrary",
+    ...["D", "E", "F"].flatMap((d) => [`${d}:\\Program Files (x86)\\Steam`, `${d}:\\Program Files\\Steam`]),
     "D:\\Steam",
     "D:\\SteamLibrary",
     "E:\\Steam",
@@ -64,7 +72,6 @@ function detectSourceDir(): string | null {
   const candidates = [
     env ?? "",
     "D:\\ZomboidDecompiler\\ZomboidDecompiler\\bin\\output\\source",
-    path.join(packageRoot, "decompiled"),
     path.resolve(packageRoot, "..", "ZomboidDecompiler", "bin", "output", "source"),
   ];
   return firstExisting(candidates, "zombie");
@@ -92,7 +99,7 @@ function detectApiDocsDir(): string | null {
   return firstExisting(candidates, path.join("docs", "source", "index.rst"));
 }
 
-function detectJavadocDir(): string {
+function detectJavadocDir(): string | null {
   const env = process.env.PZ_JAVADOC_DIR;
   const candidates = [
     env ?? "",
@@ -100,40 +107,41 @@ function detectJavadocDir(): string {
     path.resolve(packageRoot, "..", "pz-javadocs-pages"),
     path.resolve(packageRoot, "..", "PZ-JavaDocs"),
   ];
-  const found = firstExisting(candidates, "type-search-index.js");
-  if (!found) {
-    throw new Error(
-      "Could not locate the Project Zomboid Javadoc. Clone it with:\n" +
-        "  git clone --branch pages https://codeberg.org/albion/PZ-JavaDocs.git\n" +
-        "then set PZ_JAVADOC_DIR to that checkout (the folder containing type-search-index.js)."
-    );
-  }
-  return found;
+  return firstExisting(candidates, "type-search-index.js");
 }
 
 export function loadConfig(): Config {
   const modsDir =
     process.env.PZ_MODS_DIR ?? path.join(os.homedir(), "Zomboid", "mods");
   const cacheDir = process.env.PZ_CACHE_DIR ?? path.join(packageRoot, ".cache");
+  const configuredJavadocDir = detectJavadocDir();
   return {
-    javadocDir: detectJavadocDir(),
+    javadocDir: pickJavadoc(configuredJavadocDir, cacheDir) ?? "",
+    configuredJavadocDir,
     gameDir: detectGameDir(),
-    sourceDir: detectSourceDir(),
+    configuredSourceDir: detectSourceDir(),
+    decompiledDir: process.env.PZ_DECOMPILED_DIR ?? path.join(packageRoot, "decompiled"),
     apiDocsDir: detectApiDocsDir(),
     modsDir,
     cacheDir,
   };
 }
 
+/** The source to read right now. Looked up per call: a background update can swap it at any time. */
+export function activeSource(cfg: Config): ActiveSource | null {
+  return pickSource(cfg.gameDir, cfg.decompiledDir, cfg.configuredSourceDir);
+}
+
 export function requireSourceDir(cfg: Config): string {
-  if (!cfg.sourceDir) {
+  const src = activeSource(cfg);
+  if (!src) {
     throw new Error(
-      "This tool needs the decompiled game source, which was not found. " +
-        "Set PZ_SOURCE_DIR to the folder containing the `zombie/` package tree " +
-        "(e.g. D:\\ZomboidDecompiler\\ZomboidDecompiler\\bin\\output\\source)."
+      "This tool needs the decompiled game source, which does not exist yet. Run pz_update " +
+        "{ what: \"source\" } to make it from the installed game, or set PZ_SOURCE_DIR to a folder " +
+        "containing the `zombie/` package tree."
     );
   }
-  return cfg.sourceDir;
+  return src.dir;
 }
 
 export function requireApiDocsDir(cfg: Config): string {

@@ -21,9 +21,11 @@ let eventCache: { key: string; events: EventInfo[]; at: number } | null = null;
  * Collects vanilla event names from the Lua tree:
  *  - `LuaEventManager.AddEvent("OnFoo")` — the canonical declaration
  *  - `Events.OnFoo.Add(...)` — usage, kept as evidence when no declaration exists
+ *  - the engine's own `AddEvent("OnFoo")` in LuaEventManager.java, when the decompiled source is there
  */
-export function collectEvents(gameDir: string): EventInfo[] {
-  if (eventCache && eventCache.key === gameDir && Date.now() - eventCache.at < 5 * 60_000) {
+export function collectEvents(gameDir: string, sourceDir?: string | null): EventInfo[] {
+  const cacheKey = `${gameDir}|${sourceDir ?? ""}`;
+  if (eventCache && eventCache.key === cacheKey && Date.now() - eventCache.at < 5 * 60_000) {
     return eventCache.events;
   }
   const byName = new Map<string, Set<string>>();
@@ -52,10 +54,21 @@ export function collectEvents(gameDir: string): EventInfo[] {
       }
     }
   }
+  if (sourceDir) {
+    const rel = "zombie/Lua/LuaEventManager.java";
+    try {
+      const lines = readTextFile(path.join(sourceDir, rel)).split(/\r?\n/);
+      lines.forEach((l, i) => {
+        for (const m of l.matchAll(/\bAddEvent\("(\w+)"\)/g)) add(m[1], `${rel}:${i + 1}`);
+      });
+    } catch {
+      /* the Lua tree alone still names most events */
+    }
+  }
   const events = [...byName.entries()]
     .map(([name, sites]) => ({ name, sites: [...sites] }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  eventCache = { key: gameDir, events, at: Date.now() };
+  eventCache = { key: cacheKey, events, at: Date.now() };
   return events;
 }
 

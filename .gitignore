@@ -1,6 +1,10 @@
 node_modules/
 dist/
 .cache/
+decompiled/
+tools/*.jar
+__pycache__/
+skills/*/local.json
 *.log
 .mcp.json
 javadocs/
